@@ -25,17 +25,26 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Generate missing Android platform files
-        run: flutter create --platforms=android --org com.snapdoc.pro .
+      - name: Assemble Flutter project with valid package name
+        run: |
+          mkdir -p /tmp/app_src
+          cp -r lib /tmp/app_src/
+          cp pubspec.yaml /tmp/app_src/
+          flutter create --platforms=android --project-name snapdoc_pro --org com.snapdoc.pro /tmp/flutter_build
+          rm -rf /tmp/flutter_build/lib
+          cp -r /tmp/app_src/lib /tmp/flutter_build/lib
+          cp /tmp/app_src/pubspec.yaml /tmp/flutter_build/pubspec.yaml
 
       - name: Install dependencies
+        working-directory: /tmp/flutter_build
         run: flutter pub get
 
       - name: Build Release App Bundle
+        working-directory: /tmp/flutter_build
         run: flutter build appbundle --release
 
       - name: Upload AAB artifact
         uses: actions/upload-artifact@v4
         with:
           name: snapdoc-pro-aab
-          path: build/app/outputs/bundle/release/app-release.aab
+          path: /tmp/flutter_build/build/app/outputs/bundle/release/app-release.aab
