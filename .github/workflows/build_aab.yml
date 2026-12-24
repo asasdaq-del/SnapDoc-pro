@@ -8,6 +8,9 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+      KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -21,19 +24,43 @@ jobs:
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
-          flutter-version: '3.24.0'
+          flutter-version: '3.47.9'
           channel: stable
           cache: true
 
-      - name: Assemble Flutter project with valid package name
+      - name: Assemble Flutter project
         run: |
-          mkdir -p /tmp/app_src
-          cp -r lib /tmp/app_src/
-          cp pubspec.yaml /tmp/app_src/
           flutter create --platforms=android --project-name snapdoc_pro --org com.snapdoc.pro /tmp/flutter_build
-          rm -rf /tmp/flutter_build/lib
-          cp -r /tmp/app_src/lib /tmp/flutter_build/lib
-          cp /tmp/app_src/pubspec.yaml /tmp/flutter_build/pubspec.yaml
+          rm -rf /tmp/flutter_build/lib /tmp/flutter_build/test
+          cp -r lib /tmp/flutter_build/lib
+          cp pubspec.yaml /tmp/flutter_build/pubspec.yaml
+
+      - name: Configure release signing
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ]; then
+            echo "::warning::Signing secrets are missing. This AAB cannot be uploaded to Google Play."
+            exit 0
+          fi
+          echo "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/upload-keystore.jks"
+          echo "KEYSTORE_PATH=$RUNNER_TEMP/upload-keystore.jks" >> "$GITHUB_ENV"
+          cat >> /tmp/flutter_build/android/app/build.gradle.kts <<'GRADLE'
+
+          android {
+              signingConfigs {
+                  create("upload") {
+                      storeFile = file(System.getenv("KEYSTORE_PATH"))
+                      storePassword = System.getenv("KEYSTORE_PASSWORD")
+                      keyAlias = "upload"
+                      keyPassword = System.getenv("KEYSTORE_PASSWORD")
+                  }
+              }
+              buildTypes {
+                  getByName("release") {
+                      signingConfig = signingConfigs.getByName("upload")
+                  }
+              }
+          }
+          GRADLE
 
       - name: Install dependencies
         working-directory: /tmp/flutter_build
