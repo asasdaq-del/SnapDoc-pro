@@ -40,6 +40,9 @@ class ScannerHomePage extends StatefulWidget {
 }
 
 class _ScannerHomePageState extends State<ScannerHomePage> {
+  // يكفي لطباعة واضحة على A4 دون استهلاك كبير للذاكرة
+  static const double _maxImageSide = 2000;
+
   final _picker = ImagePicker();
   final _billing = BillingService();
 
@@ -57,14 +60,37 @@ class _ScannerHomePageState extends State<ScannerHomePage> {
     final saved = await _billing.loadSavedProStatus();
     if (mounted) setState(() => _isPro = saved);
 
-    await _billing.initialize();
+    if (!mounted) return;
+
+    // نشترك قبل initialize حتى لا تضيع أي رسالة أو تحديث شراء
     _billing.proStream.listen((unlocked) {
       if (mounted) setState(() => _isPro = unlocked);
     });
     _billing.errorStream.listen((msg) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+      _showMessage(msg);
     });
+
+    await _recoverLostImages();
+    await _billing.initialize();
+  }
+
+  void _showMessage(String msg) {
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+  }
+
+  /// أندرويد قد يغلق التطبيق أثناء فتح الكاميرا، فنستعيد الصورة هنا
+  Future<void> _recoverLostImages() async {
+    if (!Platform.isAndroid) return;
+    final response = await _picker.retrieveLostData();
+    if (response.isEmpty || !mounted) return;
+    final files = response.files;
+    if (files == null) {
+      _showMessage('تعذر استرجاع الصورة، حاول مرة أخرى.');
+      return;
+    }
+    final allowed = _isPro ? files : files.take(2);
+    setState(() => _pages.addAll(allowed.map((x) => File(x.path))));
   }
 
   Future<void> _addFromCamera() async {
@@ -72,7 +98,12 @@ class _ScannerHomePageState extends State<ScannerHomePage> {
       _showPaywall();
       return;
     }
-    final picked = await _picker.pickImage(source: ImageSource.camera, imageQuality: 85);
+    final picked = await _picker.pickImage(
+      source: ImageSource.camera,
+      maxWidth: _maxImageSide,
+      maxHeight: _maxImageSide,
+      imageQuality: 85,
+    );
     if (picked != null && mounted) {
       setState(() => _pages.add(File(picked.path)));
     }
@@ -83,7 +114,11 @@ class _ScannerHomePageState extends State<ScannerHomePage> {
       _showPaywall();
       return;
     }
-    final picked = await _picker.pickMultiImage(imageQuality: 85);
+    final picked = await _picker.pickMultiImage(
+      maxWidth: _maxImageSide,
+      maxHeight: _maxImageSide,
+      imageQuality: 85,
+    );
     if (picked.isEmpty || !mounted) return;
 
     for (final x in picked) {
@@ -116,17 +151,20 @@ class _ScannerHomePageState extends State<ScannerHomePage> {
         );
       }
 
-      await Printing.layoutPdf(
-        name: 'SnapDoc_${DateTime.now().millisecondsSinceEpoch}.pdf',
-        onLayout: (_) async => doc.save(),
+      await Printing.sharePdf(
+        bytes: await doc.save(),
+        filename: 'SnapDoc_${DateTime.now().millisecondsSinceEpoch}.pdf',
       );
+    } catch (e) {
+      debugPrint('PDF export failed: $e');
+      if (mounted) _showMessage('فشل تصدير ملف PDF، حاول مرة أخرى.');
     } finally {
       if (mounted) setState(() => _isExporting = false);
     }
   }
 
   void _showPaywall() {
-    final price = _billing.proProduct?.price ?? '\$4.99';
+    final price = _billing.proProduct?.price;
     showModalBottomSheet(
       context: context,
       showDragHandle: true,
@@ -151,7 +189,9 @@ class _ScannerHomePageState extends State<ScannerHomePage> {
                 await _billing.buyPro();
               },
               icon: const Icon(Icons.lock_open),
-              label: Text('شراء لمرة واحدة ($price)'),
+              label: Text(
+                price == null ? 'شراء لمرة واحدة' : 'شراء لمرة واحدة ($price)',
+              ),
             ),
             TextButton(
               onPressed: () async {
