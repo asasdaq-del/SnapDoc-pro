@@ -23,24 +23,36 @@ class BillingService {
     return prefs.getBool(_proKey) ?? false;
   }
 
+  void _emitError(String msg) {
+    if (!_errorController.isClosed) _errorController.add(msg);
+  }
+
   Future<void> _saveProStatus(bool value) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_proKey, value);
-    _proController.add(value);
+    if (!_proController.isClosed) _proController.add(value);
   }
 
   Future<void> initialize() async {
-    isAvailable = await _iap.isAvailable();
-    if (!isAvailable) {
-      _errorController.add('متجر Google Play غير متاح على هذا الجهاز.');
-      return;
+    try {
+      isAvailable = await _iap.isAvailable();
+      if (!isAvailable) {
+        _emitError('متجر Google Play غير متاح على هذا الجهاز.');
+        return;
+      }
+
+      _sub = _iap.purchaseStream.listen(
+        _handlePurchases,
+        onError: (e) => _emitError('خطأ في الفوترة: $e'),
+      );
+
+      await _loadProduct();
+    } catch (e) {
+      _emitError('تعذر الاتصال بالمتجر.');
     }
+  }
 
-    _sub = _iap.purchaseStream.listen(
-      _handlePurchases,
-      onError: (e) => _errorController.add('خطأ في الفوترة: $e'),
-    );
-
+  Future<void> _loadProduct() async {
     final res = await _iap.queryProductDetails({proProductId});
     if (res.productDetails.isNotEmpty) {
       proProduct = res.productDetails.first;
@@ -48,17 +60,30 @@ class BillingService {
   }
 
   Future<void> buyPro() async {
-    if (!isAvailable || proProduct == null) {
-      _errorController.add('المنتج غير متوفر حالياً. تأكد من إعداده في Play Console.');
-      return;
+    try {
+      // إعادة المحاولة إن فشل تحميل المنتج عند التشغيل (مثلاً بلا إنترنت)
+      if (isAvailable && proProduct == null) await _loadProduct();
+      if (!isAvailable || proProduct == null) {
+        _emitError('الشراء غير متاح حالياً، تأكد من الاتصال وحاول لاحقاً.');
+        return;
+      }
+      final param = PurchaseParam(productDetails: proProduct!);
+      await _iap.buyNonConsumable(purchaseParam: param);
+    } catch (e) {
+      _emitError('تعذر بدء عملية الشراء.');
     }
-    final param = PurchaseParam(productDetails: proProduct!);
-    await _iap.buyNonConsumable(purchaseParam: param);
   }
 
   Future<void> restore() async {
-    if (!isAvailable) return;
-    await _iap.restorePurchases();
+    if (!isAvailable) {
+      _emitError('المتجر غير متاح حالياً.');
+      return;
+    }
+    try {
+      await _iap.restorePurchases();
+    } catch (e) {
+      _emitError('تعذر استعادة المشتريات.');
+    }
   }
 
   Future<void> _handlePurchases(List<PurchaseDetails> purchases) async {
@@ -66,7 +91,7 @@ class BillingService {
       if (p.productID != proProductId) continue;
 
       if (p.status == PurchaseStatus.error) {
-        _errorController.add(p.error?.message ?? 'فشلت عملية الشراء.');
+        _emitError(p.error?.message ?? 'فشلت عملية الشراء.');
       } else if (p.status == PurchaseStatus.purchased ||
           p.status == PurchaseStatus.restored) {
         await _saveProStatus(true);
